@@ -1,0 +1,73 @@
+name: Isolated hosted Windows receipt checks
+on:
+  push:
+    branches: [ci/hosted-receipts-win7-ee152fe4]
+permissions:
+  contents: read
+env:
+  SOURCE_REV: 0f8149b9fcb4aacd6f8e2b60fb0667f7c62f0ee3
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_BUILD_RUSTC_WRAPPER: ''
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  JUSTRUST_TOOLCHAIN: system
+  JUSTRUST_SLOTS: '0'
+  JUSTRUST_NO_TELEMETRY: '1'
+  JUSTRUST_DISABLE: '1'
+  JCODE_CI: '1'
+  JCODE_TEST_SESSION: '1'
+  JCODE_NO_TELEMETRY: '1'
+  JCODE_NO_UPDATE: '1'
+jobs:
+  native:
+    name: Native Windows tests
+    if: github.repository == '1jehuang/jcode'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REV }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Verify inputs and install pinned justrust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REV"
+          test -z "$(git status --porcelain)"
+          rustc -Vv
+          bash scripts/install_justrust_ci.sh
+      - name: Isolate worker state
+        shell: pwsh
+        run: |
+          $homeDir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP jcode-home)
+          $tmpDir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP worker-tmp)
+          "JCODE_HOME=$homeDir" >> $env:GITHUB_ENV
+          foreach ($k in @('TEMP','TMP','TMPDIR','JCODE_SCRATCH_DIR')) { "$k=$tmpDir" >> $env:GITHUB_ENV }
+          "RUSTC=$(rustup which rustc)" >> $env:GITHUB_ENV
+      - name: Test cmd.exe job settlement, cancellation and rotated worker RPCs
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP fast.log
+          justrust test --local --locked --profile selfdev -p jcode-app-core --target x86_64-pc-windows-msvc --lib -- --test-threads=1 --nocapture tool::bash::terminal:: serverless_client::exec_worker::tests::rotation:: build_shell_command_uses_cmd_and_executes_command 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($t in @('windows_terminal_reports_actual_exit_and_never_starts_expired_work','windows_terminal_timeout_and_cancellation_stop_descendants','nonzero_exit_survives_rotation','hard_deadline_survives_rotation')) {
+            if (!(Select-String -Path $log -SimpleMatch $t)) { throw "Test not selected: $t" }
+          }
+          git diff --exit-code -- Cargo.lock
+      - name: Hold one native shell across 605 real seconds and verify a single exit on its original socket
+        shell: pwsh
+        run: |
+          $elapsed = [Diagnostics.Stopwatch]::StartNew()
+          justrust test --local --locked --profile selfdev -p jcode-app-core --target x86_64-pc-windows-msvc --lib -- --ignored --exact --nocapture serverless_client::exec_worker::tests::rotation::windows_terminal::real_605_second_exit_survives_rotation
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($elapsed.Elapsed.TotalSeconds -lt 605) { throw '605s test did not run' }
+          git diff --exit-code -- Cargo.lock
