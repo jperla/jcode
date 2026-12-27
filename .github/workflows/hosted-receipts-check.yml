@@ -1,0 +1,77 @@
+name: Isolated hosted receipt checks
+on:
+  push:
+    branches: [ci/hosted-receipts-dash7-b0bac7d8]
+permissions:
+  contents: read
+env:
+  SOURCE_REV: edd49d837f36b6ad482c72a29a728f3100fa6678
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_BUILD_RUSTC_WRAPPER: ''
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+  RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
+  JUSTRUST_TOOLCHAIN: system
+  JUSTRUST_SLOTS: '0'
+  JUSTRUST_NO_TELEMETRY: '1'
+  JCODE_CI: '1'
+jobs:
+  verify:
+    if: github.repository == '1jehuang/jcode'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [dashboard]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REV }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Confirm source and tools
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE_REV"
+          test -z "$(git status --porcelain)"
+          git log -1 --stat
+          lld_dir="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"
+          if ! command -v ld.lld >/dev/null && test -x "$lld_dir/ld.lld"; then
+            echo "$lld_dir" >> "$GITHUB_PATH"
+            export PATH="$lld_dir:$PATH"
+          fi
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq lld
+          fi
+          ld.lld -version
+          bash scripts/install_justrust_ci.sh
+          df -h .
+          mkdir -m 700 "$RUNNER_TEMP/jcode-home" "$RUNNER_TEMP/tmp-tests"
+          echo "JCODE_HOME=$RUNNER_TEMP/jcode-home" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/tmp-tests" >> "$GITHUB_ENV"
+          echo "JCODE_SCRATCH_DIR=$RUNNER_TEMP/tmp-tests" >> "$GITHUB_ENV"
+          echo "JCODE_TEST_SESSION=1" >> "$GITHUB_ENV"
+          echo "JCODE_NO_TELEMETRY=1" >> "$GITHUB_ENV"
+      - name: Verify dashboard and build operator binary
+        run: |
+          set -euo pipefail
+          export RUSTC="$(rustup which rustc)"
+          justrust test --local --locked --profile selfdev -p jcode-serverless-tui -- --test-threads=1
+          justrust build --local --locked --profile selfdev -p jcode-serverless-tui --bin jcode-serverless-tui
+          git diff --exit-code -- Cargo.lock
+          cd target/selfdev
+          ./jcode-serverless-tui --demo --dump 196x50 > "$RUNNER_TEMP/demo"
+          grep -q 'Jcode Serverless Runtime' "$RUNNER_TEMP/demo"
+          sha256sum jcode-serverless-tui | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-${{ env.SOURCE_REV }}
+          path: |
+            target/selfdev/jcode-serverless-tui
+            target/selfdev/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
