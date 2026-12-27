@@ -1,0 +1,60 @@
+name: Isolated hosted receipt checks
+on:
+  push:
+    branches: [ci/hosted-receipts-app7-da8b19b2]
+permissions:
+  contents: read
+env:
+  SOURCE_REV: 0f8149b9fcb4aacd6f8e2b60fb0667f7c62f0ee3
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_BUILD_RUSTC_WRAPPER: ''
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+  RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
+  JUSTRUST_TOOLCHAIN: system
+  JUSTRUST_SLOTS: '0'
+  JUSTRUST_NO_TELEMETRY: '1'
+  JCODE_CI: '1'
+jobs:
+  verify:
+    if: github.repository == '1jehuang/jcode'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [provider-tests]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REV }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Confirm source and tools
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE_REV"
+          test -z "$(git status --porcelain)"
+          git log -1 --stat
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang mold
+          bash scripts/install_justrust_ci.sh
+          df -h .
+          mkdir -m 700 "$RUNNER_TEMP/jcode-home" "$RUNNER_TEMP/tmp-tests"
+          echo "JCODE_HOME=$RUNNER_TEMP/jcode-home" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/tmp-tests" >> "$GITHUB_ENV"
+          echo "JCODE_SCRATCH_DIR=$RUNNER_TEMP/tmp-tests" >> "$GITHUB_ENV"
+          echo "JCODE_TEST_SESSION=1" >> "$GITHUB_ENV"
+          echo "JCODE_NO_TELEMETRY=1" >> "$GITHUB_ENV"
+      - name: Run hosted receipt and gateway suites
+        if: matrix.target == 'provider-tests'
+        run: |
+          export RUSTC="$(rustup which rustc)"
+          set -euo pipefail
+          justrust test --local --locked --profile selfdev -p jcode-app-core --lib -- --test-threads=1 byok_gateway_onboarding_model_intent byok_gateway_exhausted_oauth_default_requires_pool_consent byok_gateway_missing_exact_manifest_stops_before_credentials pinned_account_preserves_a_verified_plan_reset_across_gateway_generations byok_primary_without_rotation_obeys_its_previous_cooldown other_generation_cooldown_prevents_pinned_and_pooled_lookup tool::bash::terminal:: tool::remote_exec:: serverless_client::worker_live_tests:: tool::bg:: tool::batch_tests:: tool::codemode_tests:: serverless_runtime::worker_inference:: serverless_reverse_worker_tests:: serverless_client::exec_worker:: bash_handoff asap_keeps_explicit_background_bash_receipt agent::tests::tool_streaming::receipts::
+          justrust test --local --locked --profile selfdev -p jcode-base --lib background:: -- --test-threads=1
+          justrust test --local --locked --profile selfdev -p jcode-serverless --lib -- --test-threads=1
+          git diff --exit-code -- Cargo.lock
