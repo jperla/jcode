@@ -863,7 +863,12 @@ tokio::task_local! { pub(super) static SHARED_DEVICE_CALL: (); }
 // The reverse worker supplies both the budget and the admission-time deadline.
 // Neither a model argument nor local worker mode can enable this path.
 tokio::task_local! { pub(super) static TERMINAL_CALL: (u64, tokio::time::Instant); }
-#[cfg(unix)]
+#[cfg(windows)]
+pub(super) const TERMINAL_SUPPORTED: bool = jcode_sys::windows_job::SUPPORTED;
+#[cfg(not(windows))]
+pub(super) const TERMINAL_SUPPORTED: bool = cfg!(unix);
+
+#[cfg(any(unix, windows))]
 #[path = "bash_terminal.rs"]
 mod terminal;
 
@@ -1008,7 +1013,7 @@ impl BashTool {
         // Local execution has no wire budget or async worker admission.
         let _ = super::codemode::bash_start_deadline(timeout_duration)?;
         let shared = SHARED_DEVICE_CALL.try_with(|_| ()).is_ok();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let terminal = TERMINAL_CALL
             .try_with(|budget| *budget)
             .ok()
@@ -1032,7 +1037,7 @@ impl BashTool {
         if let Some(ref dir) = ctx.working_dir {
             command.current_dir(dir);
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some((ms, deadline)) = terminal {
             let title = params.intent.as_deref().unwrap_or(&params.command);
             return terminal::run(command, title, ms, deadline).await;
